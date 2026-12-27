@@ -1294,7 +1294,8 @@ class Qats(QMainWindow):
             else:
                 fit_label = "Fitted"
             handles.append(Line2D([], [], color="0.3", linestyle="-", label=fit_label))
-            axes.legend(handles=handles, loc="upper left")
+            # the cdf rises from the lower left to the upper right, so the legend is clear of the largest maxima here
+            axes.legend(handles=handles, loc="lower right")
         self.weibull_canvas.draw()
         self.set_status("Weibull distribution plot updated", msecs=3000)
 
