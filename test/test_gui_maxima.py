@@ -161,6 +161,31 @@ class TestGuiMaxima(unittest.TestCase):
             np.testing.assert_array_equal(line.get_xdata(), p.fit_x)
             np.testing.assert_array_equal(line.get_ydata(), p.fit_y)
 
+    def test_legend_clear_of_points(self):
+        # the legend must not cover the maxima, least of all the largest, also when the window isn't large
+        self.window.resize(1300, 800)
+        self.window.weibull_canvas.resize(750, 420)
+        for minima in (False, True):
+            (self.window.minima if minima else self.window.maxima).setChecked(True)
+            for fit, view in (
+                (dict(), None),
+                (dict(method="mle", tail=0.2, loc="mean"), None),
+                (dict(method="mle", tail=0.2, tail_model="exceedances", loc="threshold"), "exceedances"),
+                (dict(method="mle", tail=0.2, tail_model="exceedances", loc="threshold"), "full-sample"),
+            ):
+                with self.subTest(minima=minima, fit=fit, view=view):
+                    self.set_fit(fit, view=view)
+                    self.display()
+                    self.settle()
+                    axes = self.window.weibull_axes
+                    axes.figure.canvas.draw()
+                    legend = axes.get_legend().get_window_extent()
+                    points = [ln for ln in axes.get_lines() if ln.get_marker() == "o" and len(ln.get_xdata()) > 0]
+                    self.assertGreaterEqual(len(points), len(NAMES))
+                    for ln in points:
+                        xy = axes.transData.transform(ln.get_xydata())
+                        self.assertEqual(legend.count_contains(xy), 0)
+
     def test_same_fit_in_table_and_plot(self):
         from qats.app.gui import fit_description
 
