@@ -909,7 +909,8 @@ def lse(x, threshold: float = None, tail: float = None, loc: float = None, plott
 
     .. versionchanged :: 5.6.0
         New arguments `tail`, `loc` and `plotting_positions`. A fit that fails raises :class:`ValueError` instead of
-        returning wrong parameters.
+        returning wrong parameters. A fit with fitted location parameter no longer returns the parameters of
+        :func:`msm` when their location parameter is above the smallest values of the sample.
 
     Parameters
     ----------
@@ -951,54 +952,63 @@ def lse(x, threshold: float = None, tail: float = None, loc: float = None, plott
     A fit to the tail is thus a censored fit to the full sample: the values in the tail are fitted at their
     plotting positions in the full sample, and the other values count only by their number, which sets those
     positions. The fitted distribution describes the full sample.
+
+    The location parameter is kept below the smallest fitted value. If the least squares error is smallest with the
+    location parameter above that value, it is set just below the value (by 1e-6 of the range of the fitted values),
+    and the scale and shape parameters are fitted.
+
+    A fit to the tail with fitted location parameter can give unstable extremes from a single realisation. The errors
+    are differences in probability, which are small for the largest values whatever the distribution, so different
+    parameters fit the tail almost equally well but give very different extremes. Compare with a fit to the
+    exceedances with the location parameter at the threshold value, see :meth:`Weibull.fit`, or use several
+    realisations.
     """
     _check_plotting_positions(plotting_positions)
     x = np.sort(x)  # sorted dataset
     f = empirical_cdf(x.size, kind=plotting_positions)  # plotting positions the cdf is fitted to
     rank = empirical_cdf(x.size, kind="mean")  # mean rank, selects the tail
-    weights = np.ones(np.shape(x))  # by default include all data points
     threshold = _tail_level(rank, threshold=threshold, tail=tail)
-    if threshold is not None:
-        # exclude data points below threshold (fit only to the tail)
-        weights[rank < threshold] = 0.0
-    xmin = x[weights > 0.0][0]  # smallest fitted value
+    fitted = np.full(x.size, True) if threshold is None else rank >= threshold
+    z, y = x[fitted], f[fitted]  # fitted values and their plotting positions
+    xmin = z[0]  # smallest fitted value
+
+    def e(v):
+        # error function to be minimized, for the parameters v = (loc, scale, shape). The cdf is 0 at and below loc.
+        return 1.0 - np.exp(-(np.maximum((z - v[0]) / v[1], 0.0) ** v[2])) - y
 
     if loc is not None:
         _check_loc(loc, xmin)
-        z, y = x[weights > 0.0], f[weights > 0.0]
+        guesses = _initial_guesses(z - loc, y, censored=z.size < x.size)
 
-        def e2(v):
-            # error function to be minimized, 2-parameter weibull function of the fitted values minus loc
-            return 1.0 - np.exp(-(((z - loc) / v[0]) ** v[1])) - y
+        def error(v):
+            return e((loc, v[0], v[1]))
+    else:
+        a0, b0, c0 = _msm3(x)  # initial guess based on method of moments
+        if not a0 < xmin:
+            # the location parameter must be below the fitted values, also in the initial guess
+            a0 = xmin - 0.01 * (z[-1] - xmin)
+        guesses = [(a0, b0, c0)]
+        error = e
 
-        for v0 in _initial_guesses(z - loc, y, censored=threshold is not None and z.size < x.size):
-            p, cov, info, msg, ier = leastsq(e2, np.asarray(v0), full_output=True)
-            if ier in (1, 2, 3, 4):
-                break
-        else:
-            raise QatsValueError(f"The lse fit did not converge: {msg}")
-        return _check_params((float(loc), p[0], p[1]), xmin, "lse")
-
-    # define error function
-    # v: distribution parameters
-    # z: data points
-    # y: empirical cdf defined at data points x (z)
-    # w: weights to exclude data points below threshold if tail fitting is requested
-    def fp(v, z):
-        # parametric weibull function
-        return 1.0 - np.exp(-(((z - v[0]) / v[1]) ** v[2]))
-
-    def e(v, z, y, w):
-        # error function to be minimized
-        return w * (fp(v, z) - y)
-
-    a0, b0, c0 = _msm3(x)  # initial guess based on method of moments
-
-    # least square fit (x corresponds to z in lambdas, f corresponds to y and w corresponds to weights)
-    p, cov, info, msg, ier = leastsq(e, np.asarray([a0, b0, c0]), args=(x, f, weights), full_output=True)
-    if ier not in (1, 2, 3, 4):
+    for v0 in guesses:
+        # the solver may try parameters outside their range, e.g. a negative scale
+        with np.errstate(all="ignore"):
+            p, cov, info, msg, ier = leastsq(error, np.asarray(v0), full_output=True)
+        if ier in (1, 2, 3, 4):
+            break
+    else:
         raise QatsValueError(f"The lse fit did not converge: {msg}")
+    if not np.all(np.isfinite(info["fvec"])):
+        # the solver reports convergence at the initial guess if the errors are NaN
+        raise QatsValueError("The lse fit failed, the errors at the solution are not finite")
 
+    if loc is not None:
+        return _check_params((float(loc), p[0], p[1]), xmin, "lse")
+    if p[0] >= xmin:
+        # The best fit leaves fitted values below the location parameter. Among the distributions that include all
+        # fitted values, the best fit has the location parameter at the smallest one.
+        kwargs = dict(tail=tail) if tail is not None else dict(threshold=threshold)
+        return lse(x, loc=xmin - 1e-6 * (z[-1] - xmin), plotting_positions=plotting_positions, **kwargs)
     return _check_params((p[0], p[1], p[2]), xmin, "lse")
 
 
@@ -1111,13 +1121,19 @@ def mle(x, tail: float = None, loc: float = None):
         _check_loc(loc, xmin)
         zs = np.sort(z)
         for v0 in _initial_guesses(zs - loc, empirical_cdf(x.size, kind="mean")[r:], censored=r > 0):
-            p, info, ier, msg = fsolve(lambda v: mle_eq((loc, v[0], v[1]), zs)[:2], np.asarray(v0), full_output=True)
+            # the solver may try parameters outside their range
+            with np.errstate(all="ignore"):
+                p, info, ier, msg = fsolve(
+                    lambda v: mle_eq((loc, v[0], v[1]), zs)[:2], np.asarray(v0), full_output=True
+                )
             if ier == 1:
                 break
         params = (float(loc), p[0], p[1])
     else:
         a0, b0, c0 = _msm3(x)  # initial guess
-        p, info, ier, msg = fsolve(mle_eq, np.asarray([a0, b0, c0]), args=z, full_output=True)
+        # the solver may try parameters outside their range, e.g. a location parameter above a fitted value
+        with np.errstate(all="ignore"):
+            p, info, ier, msg = fsolve(mle_eq, np.asarray([a0, b0, c0]), args=z, full_output=True)
         params = (p[0], p[1], p[2])
 
     if ier != 1:

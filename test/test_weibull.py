@@ -2,10 +2,11 @@ import os
 import tempfile
 import unittest
 import unittest.mock
+import warnings
 
 import numpy as np
 from scipy import stats
-from scipy.optimize import curve_fit
+from scipy.optimize import brentq, curve_fit, least_squares
 from scipy.special import gamma
 
 from qats import TsDB
@@ -26,6 +27,13 @@ def mooring_maxima():
 def on_curve(loc, scale, shape, n):
     """Sample of size n whose mean rank empirical cdf lies exactly on the Weibull cdf."""
     return loc + scale * (-np.log(1.0 - empirical_cdf(n, kind="mean"))) ** (1.0 / shape)
+
+
+def msm_loc(x):
+    """Location parameter by the method of moments, also when it is above the smallest value (msm raises)."""
+    shape = brentq(lambda c: stats.weibull_min.stats(c, moments="s") - stats.skew(x), 0.2, 50.0)
+    mean, var = stats.weibull_min.stats(shape, moments="mv")
+    return x.mean() - mean * x.std() / np.sqrt(var)
 
 
 def censored_nll(params, fitted, r, xc):
@@ -111,13 +119,15 @@ class WeibullUnchangedTestCases(unittest.TestCase):
     Fits without `loc` and censoring give the results of the implementation before 5.6.0 (QATS 5.5.0).
     """
 
-    # parameters (loc, scale, shape) from QATS 5.5.0
+    # parameters (loc, scale, shape) from QATS 5.5.0, except lse87: the solver of QATS 5.5.0 stopped at the smallest
+    # value of the sample, (66011.193505, 382.658519, 1.909343) with a sum of squared errors of 4.596e-4. The
+    # parameters here have 4.265e-4 and agree with SciPy's least_squares, see WeibullLSEFittedLocTestCases.
     expected = {
         ("x", "pwm"): (66002.54030480506, 401.36552999396787, 2.0557943856492313),
         ("x", "msm"): (66007.13674423081, 396.10058465175837, 2.026173528009048),
         ("x", "lse"): (65992.32735940871, 411.6523542260263, 2.137790552908745),
         ("x", "mle"): (66000.82406436153, 403.3346582083379, 2.066697284811693),
-        ("x", "lse87"): (66011.19350514917, 382.65851944626553, 1.909343385265083),
+        ("x", "lse87"): (66227.13195848683, 194.73947193873317, 1.2677434992084284),
         ("exceedances", "pwm"): (66285.43870632947, 201.14662283644626, 1.3167362503798936),
         ("exceedances", "msm"): (66270.89260447028, 220.5114626688839, 1.454774878725967),
         ("exceedances", "lse"): (66290.95173532389, 196.53881716053598, 1.2094741965561897),
@@ -220,6 +230,113 @@ class WeibullFixedLocTestCases(unittest.TestCase):
         np.testing.assert_allclose((a, b, c), (loc, scale, shape), rtol=1e-6)
         # the scale parameter solves the likelihood equation for the scale: scale^shape = mean((x - loc)^shape)
         self.assertAlmostEqual(b, np.mean((x - a) ** c) ** (1.0 / c), delta=1e-9 * b)
+
+
+def lse_reference(x, tail=1.0):
+    """
+    Least squares fit to the tail with SciPy, independent of :func:`lse`: the best of several starting points, with
+    the location parameter below the smallest fitted value by a change of variables. Only the fitted values are used.
+
+    Returns the parameters, the sum of squared errors and a function for the sum of squared errors.
+    """
+    x = np.sort(x)
+    f = empirical_cdf(x.size, kind="mean")
+    z, y = x[f >= 1.0 - tail], f[f >= 1.0 - tail]
+    width = z[-1] - z[0]
+
+    def error(params):
+        loc, scale, shape = params
+        with np.errstate(over="ignore"):
+            return 1.0 - np.exp(-(((z - loc) / scale) ** shape)) - y
+
+    def params(v):
+        return z[0] - np.exp(v[0]), np.exp(v[1]), np.exp(v[2])
+
+    solutions = [
+        least_squares(
+            lambda v: error(params(v)), np.log([d * width, 0.5 * width, c]), x_scale="jac", xtol=1e-12, ftol=1e-12
+        )
+        for d in (0.01, 0.3, 1.5)
+        for c in (0.6, 1.0, 1.8)
+    ]
+    best = min(solutions, key=lambda s: s.cost)
+    return params(best.x), 2.0 * best.cost, lambda p: np.sum(error(p) ** 2)
+
+
+class WeibullLSEFittedLocTestCases(unittest.TestCase):
+    """
+    Least squares fits with fitted location parameter to samples where the method of moments, the initial guess, gives
+    a location parameter above the smallest values. QATS 5.5.0 returned the initial guess.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(os.path.dirname(__file__), "..", "data", "riser_tension_seeds.ts")
+        db = TsDB.fromfile(path)
+        cls.riser = {name: db.get(name=name).maxima() for name in ("seed01", "seed06", "seed14", "seed16")}
+
+    def check(self, x, tail=1.0, rtol=1e-3):
+        """Check the fit against the reference and return it. No warnings are allowed."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fit = lse(x, tail=tail)
+        reference, error, sse = lse_reference(x, tail)
+        np.testing.assert_allclose(fit, reference, rtol=rtol)
+        self.assertLessEqual(sse(fit), error * (1.0 + 1e-4))
+        return fit
+
+    def test_tail(self):
+        for name, x in self.riser.items():
+            self.assertGreater(msm_loc(x), x.min())
+            for tail in (0.5, 0.2):
+                with self.subTest(name=name, tail=tail):
+                    self.check(x, tail)
+
+    def test_reference_sample(self):
+        # the sample and tail of "lse87" in WeibullUnchangedTestCases
+        self.check(Weibull(66000.0, 410.0, 2.0).rnd(size=500, seed=3), 0.13)
+
+    def test_values_outside_tail_do_not_matter(self):
+        x = np.sort(self.riser["seed01"])
+        moved = x.copy()
+        moved[: x.size // 2] = np.linspace(x[0] - 50.0, x[x.size // 2], x.size // 2)
+        np.testing.assert_allclose(lse(moved, tail=0.2), lse(x, tail=0.2), rtol=1e-5)
+
+    def test_location_at_smallest_value(self):
+        # the least squares error is smallest with the location parameter above the smallest fitted value
+        samples = {"riser": self.riser["seed01"], "mooring": mooring_maxima()}
+        x = self.riser["seed16"]
+        samples["exceedances"] = x[x > tail_threshold(x, 0.2)]
+        for name, x in samples.items():
+            with self.subTest(name=name):
+                loc, _, _ = self.check(x)
+                self.assertLess(loc, x.min())
+                self.assertAlmostEqual(loc, x.min(), delta=2e-6 * np.ptp(x))
+
+    def test_errors_not_finite(self):
+        # MINPACK reports convergence at the initial guess when the errors are NaN
+        def leastsq(func, x0, **kwargs):
+            return x0, None, {"fvec": np.full(500, np.nan)}, "", 4
+
+        x = Weibull(66000.0, 410.0, 2.0).rnd(size=500, seed=3)
+        with unittest.mock.patch("qats.stats.weibull.leastsq", leastsq):
+            for loc in (None, 66000.0):
+                with self.subTest(loc=loc), self.assertRaisesRegex(QatsValueError, "not finite"):
+                    lse(x, loc=loc)
+
+    def test_mle_no_warnings(self):
+        # trial steps of the solver don't warn, neither in a fit that succeeds nor in one that fails
+        results = set()
+        for x in self.riser.values():
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                for tail in (None, 0.2):
+                    try:
+                        mle(x, tail=tail)
+                        results.add("fitted")
+                    except QatsValueError:
+                        results.add("failed")
+        self.assertEqual(results, {"fitted", "failed"})
 
 
 class WeibullExceedancesTestCases(unittest.TestCase):

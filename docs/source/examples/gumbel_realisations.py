@@ -38,21 +38,23 @@ for label, g in fits.items():
 
 # for comparison: the same quantiles estimated from each realisation alone, from a Weibull distribution fitted to its
 # global maxima and the Gumbel distribution of the 3-hour maximum derived from it. Each realisation gives its own
-# estimate, so the table shows their mean and range. The default fits all global maxima by 'pwm'. The largest tension
-# maxima are short peaks after near-slack, which the bulk of the maxima doesn't describe, so fits to the 20% largest
-# maxima are shown too: a censored fit to all maxima, and a fit to the maxima above the threshold value u as a sample
-# of their own, truncated at u, with the location at u.
+# estimate, so the table shows their mean, median and range: the scatter of the estimates between the realisations, not
+# the spread of the maxima. The default fits all global maxima by 'pwm'. The largest tension maxima are short peaks
+# after near-slack, which the bulk of the maxima doesn't describe, so fits to the 20% largest maxima are shown too:
+# - a censored fit to all maxima by 'lse'. It is shown as a warning: with the location parameter fitted too, the
+#   extremes from a single realisation scatter widely.
+# - a fit to the maxima above the threshold value u as a sample of their own, truncated at u, with the location at u
 options = {
     "Weibull, all maxima, pwm": dict(),
     "Weibull, censored 20% tail, lse": dict(method="lse", tail=0.2),
     "Weibull, exceedances 20%, mle, loc u": dict(method="mle", tail=0.2, tail_model="exceedances", loc="threshold"),
 }
-print(f"\n{'Per realisation: mean (min-max)':36s} {'p_37':>19s} {'p_90':>19s}")
+print(f"\n{'Per realisation: mean, median (range)':37s} {'p_37':>27s} {'p_90':>27s}")
 for label, kwargs in options.items():
     stats = [ts.stats(statsdur=10800.0, quantiles=(0.37, 0.90), **kwargs) for ts in seeds]
     q = {k: np.array([s[k] for s in stats]) for k in ("p_37.00", "p_90.00")}
-    cells = [f"{v.mean():7.1f} ({v.min():5.1f}-{v.max():5.1f})" for v in q.values()]
-    print(f"{label:36s} {cells[0]:>19s} {cells[1]:>19s}")
+    cells = [f"{v.mean():.1f}, {np.median(v):.1f} ({v.min():.1f}-{v.max():.1f})" for v in q.values()]
+    print(f"{label:37s} {cells[0]:>27s} {cells[1]:>27s}")
 
 # the maxima and the fitted distributions on Gumbel paper, with median rank plotting positions; a Gumbel distribution
 # is a straight line
