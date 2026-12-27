@@ -191,7 +191,15 @@ quantile with those estimated from each realisation alone, by :meth:`~qats.TimeS
 global maxima.
 
 The largest tension maxima are short peaks after near-slack. A Weibull fit to all global maxima describes the bulk of
-the maxima and gives clearly lower extremes than the realisations show; fits to the tail of the maxima come closer.
+the maxima and gives clearly lower extremes than the realisations show. The fit to the exceedances with the location
+parameter at the threshold value gives the estimates from single realisations that are typically closest to the Gumbel
+fits.
+
+The censored least squares fit is shown as a warning. Its median is close to the Gumbel fits, but the estimates from
+single realisations scatter widely: one gives a 0.90 quantile of 414 kN, while the largest of all 20 maxima is 295 kN.
+Least squares on the cumulative probability puts little weight on the largest maxima, and with the location parameter
+fitted too, very different tails fit almost equally well. The ranges in the table are the scatter of the estimates
+between the realisations, not the spread of the maxima in the figure.
 
 .. literalinclude:: examples/gumbel_realisations.py
    :language: python
@@ -209,10 +217,10 @@ the maxima and gives clearly lower extremes than the realisations show; fits to 
     lse, median ranks                      248.8  17.06   248.9   287.1
     lse, Gringorten                        248.9  16.71   249.0   286.5
 
-    Per realisation: mean (min-max)                     p_37                p_90
-    Weibull, all maxima, pwm               223.7 (216.4-229.8)   242.7 (232.4-251.4)
-    Weibull, censored 20% tail, lse        239.8 (224.9-263.0)   267.5 (244.6-304.2)
-    Weibull, exceedances 20%, mle, loc u   245.5 (228.2-266.0)   278.8 (251.1-312.8)
+    Per realisation: mean, median (range)                        p_37                        p_90
+    Weibull, all maxima, pwm               223.7, 224.0 (216.4-229.8)  242.7, 243.0 (232.4-251.4)
+    Weibull, censored 20% tail, lse        251.2, 246.2 (224.2-317.6)  290.1, 280.1 (243.5-413.7)
+    Weibull, exceedances 20%, mle, loc u   245.5, 245.7 (228.2-266.0)  278.8, 278.4 (251.1-312.8)
 
 .. figure:: img/gumbel_realisations.png
     :figclass: align-center
